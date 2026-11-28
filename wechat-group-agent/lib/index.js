@@ -20,12 +20,12 @@ import { createRequire } from 'node:module'
 // 插件是 ESM（type: module），没有全局 require；node:sqlite 只能同步 require，
 // 所以这里造一个 require 出来（2026-11-16 接梗百科时踩到）
 const require = createRequire(import.meta.url)
-import * as MV2 from './memory-v2.mjs?v=vmwtruu2j'   // 艾宾浩斯遗忘曲线 + 情绪加权（?v= 用于打破 ESM 缓存）
+import * as MV2 from './memory-v2.mjs?v=vmx0qtm8y'   // 艾宾浩斯遗忘曲线 + 情绪加权（?v= 用于打破 ESM 缓存）
 import * as ST from './style.mjs'   // 口气：标点规约 / 口语碎片 / 情绪→语气
 import * as H3 from './human3.mjs'   // 第三轮：情景示例/幽默三招/不重复/收尾日记/羁绊
 import * as OB from './outbox.mjs'   // 统一出站队列（节流/去重/重试退避）
 import * as H2 from './human2.mjs'   // 第二轮人性化：承诺/纠错/沉默/追话/联想/自己的事
-import * as PS from './persona.mjs?v=vmwtruu2j'      // 性格四件套 + 自传（?v= 打破 ESM 缓存）
+import * as PS from './persona.mjs?v=vmx0qtm8y'      // 性格四件套 + 自传（?v= 打破 ESM 缓存）
 import net from 'node:net'
 import { request as httpsRequest } from 'node:https'
 import { join, dirname } from 'node:path'
@@ -370,6 +370,7 @@ const DEFAULT_CONFIG = {
   reasoningEffort: '',
   // ── 图像识别（群里发图 → 看懂 → 回一句）──────────────────
   visionDirect: true,            // DSH 视觉链路没传图时，插件直连上游兜底（2026-10-30）
+  visionOriginal: true,          // 识图用原图直发（绕开 DSH 的 2048x2048 归一化，2026-11-29「看不清」）
   visionBaseUrl: 'https://opencode.ai/zen/go/v1',
   visionOnImage: true,           // 收到图片/表情包时尝试取图并识别
   visionOnEmoticon: true,        // 表情包也识别（想省调用可设 false：表情包含义通常固定）
@@ -4682,16 +4683,22 @@ ${cur.text}`
    * 只在本机用，不外发、不打印。
    */
   function visionApiKeyFor(provider) {
+    const p = String(provider || '')
+    // ★ 2026-11-29：opencode-go 订阅失效（403 An active OpenCode Go subscription is required），
+    //   视觉通道切到 agnes（apihub.agnes-ai.com，实测 agnes-3.0-flash 能读图）。
     const envMap = {
       'opencodego': 'OPENCODE_GO_API_KEY', 'opencodego-extra': 'OPENCODE_GO_API_KEY',
+      'agnes': 'AGNES_API_KEY',
     }
-    for (const k of [envMap[provider], 'OPENCODE_GO_API_KEY', 'OPENCODE_GO_API_KEY']) {
+    const credName = p === 'agnes' ? 'AGNES_API_KEY' : 'OPENCODE_GO_API_KEY'
+    for (const k of [envMap[p], credName]) {
       if (k && process.env[k]) return process.env[k]
     }
     try {
-      const p = join(homedir(), '.dsh', '.credentials.yaml')
-      const raw = readFileSync(p, 'utf8')
-      const m = raw.match(/"OPENCODE_GO_API_KEY"\s*:\s*"([^"]+)"/) || raw.match(/OPENCODE_GO_API_KEY:\s*(\S+)/)
+      const fp = join(homedir(), '.dsh', '.credentials.yaml')
+      const raw = readFileSync(fp, 'utf8')
+      const m = raw.match(new RegExp('"' + credName + '"\s*:\s*"([^"]+)"'))
+        || raw.match(new RegExp(credName + ':\s*(\S+)'))
       if (m) return String(m[1]).trim()
     } catch { /* 没有凭据文件 */ }
     return ''
@@ -4721,7 +4728,9 @@ ${cur.text}`
         headers: {
           'content-type': 'application/json',
           authorization: 'Bearer ' + key,
-          'x-opencode-session': 'dsh-ocgo-extra',
+          // agnes 网关不认 opencode 的 session 头，带上反而可能被拒 → 按 provider 区分
+          ...(String(config.visionProvider || '').startsWith('opencodego')
+            ? { 'x-opencode-session': 'dsh-ocgo-extra' } : {}),
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(90_000),
@@ -4756,6 +4765,23 @@ ${cur.text}`
     const mediaType = /\.png$/i.test(file) ? 'image/png'
       : /\.gif$/i.test(file) ? 'image/gif'
         : /\.webp$/i.test(file) ? 'image/webp' : 'image/jpeg'
+    // ★ 2026-11-29「看不清」修复：DSH attachments 入库时会把图归一化到
+    //   ≤2048×2048 像素（dsh-attachment-local 的 DEFAULT_NORMALIZED_IMAGE_MAX_PIXELS），
+    //   她的原图是 1260×2800 → 被缩成 ~1090×2420，截图上的字就糊了。
+    //   visionOriginal=true（默认）时：先走 describeImageDirect（原图 base64 直发），
+    //   拿不到结果再回落 DSH 链路（那套还有 8s 直连兜底，行为不变）。
+    if (config.visionOriginal !== false && kind !== 'douyinSheet') {
+      try {
+        const direct = await Promise.race([
+          describeImageDirect(file, kind, '', mediaType),
+          new Promise((resolve) => setTimeout(() => { log('原图直连：15s 未返回 → 回落 DSH 链路'); resolve('') }, 15_000)),
+        ])
+        if (direct && String(direct).trim()) return String(direct).trim().slice(0, 200)
+        log('原图直连没拿到结果 → 回落 DSH attachments 链路')
+      } catch (e) {
+        log('原图直连异常（' + String(e?.message || e).slice(0, 60) + '）→ 回落 DSH 链路')
+      }
+    }
     const att = (typeof ctx.get === 'function' ? ctx.get('attachments') : null) ?? ctx.attachments
     if (!att?.saveImages) { log('没有 attachments 服务，无法把图送给视觉模型'); return '' }
     let content
