@@ -208,9 +208,15 @@ if ($procs.Count -lt 3) {
   # 每小时最多代启一次，防止登录页反复点击形成循环
   if ($now - $state.lastClientStart -gt 3600 * 1000) {
     Log ('微信进程不足（' + $procs.Count + '）→ 启动客户端')
-    $r = ([wmiclass]'Win32_Process').Create(
-      'D:\wxhook\wx4110\Weixin.exe StartPort=30001 RecvType=1 CallBackURL=http://127.0.0.1:18998',
-      'D:\wxhook\wx4110', $null)
+    $patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
+    if (Test-Path $patchedLauncher) {
+      $lr = & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe 'D:\wxhook\wx4110\Weixin.exe' 2>&1
+      $lr | ForEach-Object { Log ('  启动器: ' + $_) }
+    } else {
+      $r = ([wmiclass]'Win32_Process').Create(
+        'D:\wxhook\wx4110\Weixin.exe StartPort=30001 RecvType=1 CallBackURL=http://127.0.0.1:18998',
+        'D:\wxhook\wx4110', $null)
+    }
     Start-Sleep -Seconds 20
     # 回车登录（登录页两个实例只认回车，坐标点击对这版无效——2026-11-14 实测）
     Add-Type -AssemblyName System.Windows.Forms

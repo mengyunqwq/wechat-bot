@@ -162,10 +162,16 @@ if ($DryRun) {
 Say "[4/7] 启动客户端"
 if ($DryRun) { Say "（DryRun）将启动 $WeChatDir\Weixin.exe" }
 else {
-  Start-Process -FilePath (Join-Path $WeChatDir "Weixin.exe") `
-    -ArgumentList "StartPort=$ApiPort", "RecvType=1", "CallBackURL=http://127.0.0.1:$CbPort" `
-    -WorkingDirectory $WeChatDir
-  Ok "已启动（可能需要点一下「进入微信」）"
+  $patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
+  if (Test-Path $patchedLauncher) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe (Join-Path $WeChatDir "Weixin.exe") | Out-Null
+    Ok "已启动（版本补丁启动器）"
+  } else {
+    Start-Process -FilePath (Join-Path $WeChatDir "Weixin.exe") `
+      -ArgumentList "StartPort=$ApiPort", "RecvType=1", "CallBackURL=http://127.0.0.1:$CbPort" `
+      -WorkingDirectory $WeChatDir
+    Ok "已启动（可能需要点一下「进入微信」）"
+  }
 }
 
 # ── 5) 等加载 ──────────────────────────────────────────────────────────────

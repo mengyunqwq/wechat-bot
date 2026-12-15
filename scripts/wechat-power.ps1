@@ -205,7 +205,13 @@ if ($Action -eq 'start') {
     'RecvType=1',
     'CallBackURL=http://127.0.0.1:' + $CbPort      # 不带 /recv：桥只认根路径
   )
-  Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $ClientDir | Out-Null
+  $patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
+  if (Test-Path $patchedLauncher) {
+    $lr = & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe $exe 2>&1
+    $lr | ForEach-Object { Write-Output ('启动器: ' + $_) }
+  } else {
+    Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $ClientDir | Out-Null
+  }
 
   # ── 等登录窗口 → 点「进入微信」 ──────────────────────────────────────
   $entered = $false

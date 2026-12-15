@@ -258,9 +258,17 @@ Log ('已替换 DLL，md5=' + $newMd5.Substring(0, 8) + $(if ($newMd5 -eq $dllMd
 # ── 6) 启动 + 登录 ─────────────────────────────────────────────────
 # 同样用 WMI 脱离启动：避免客户端继承管道、被父进程的终止连带杀掉
 $wechatExe0 = Join-Path $ClientDir 'Weixin.exe'
-$wxCmd = $wechatExe0 + ' StartPort=' + $ApiPort + ' RecvType=1 CallBackURL=http://127.0.0.1:' + $CbPort
-$wxr = ([wmiclass]'Win32_Process').Create($wxCmd, $ClientDir, $null)
-Log ('已启动客户端（带端口/回调参数，pid=' + $wxr.ProcessId + '）')
+# ★ 2026-12-15：旧版 4.1.10.27 被服务端强制"版本过低" → 统一走带版本补丁的启动器
+$patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
+if (Test-Path $patchedLauncher) {
+  $lr = & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe $wechatExe0 2>&1
+  $lr | ForEach-Object { Log ('  启动器: ' + $_) }
+  Log '已启动客户端（版本补丁启动器）'
+} else {
+  $wxCmd = $wechatExe0 + ' StartPort=' + $ApiPort + ' RecvType=1 CallBackURL=http://127.0.0.1:' + $CbPort
+  $wxr = ([wmiclass]'Win32_Process').Create($wxCmd, $ClientDir, $null)
+  Log ('已启动客户端（带端口/回调参数，pid=' + $wxr.ProcessId + '）')
+}
 Start-Sleep -Seconds 15
 
 if (-not $NoLogin) {

@@ -44,9 +44,15 @@ if (-not $WxExe -or -not (Test-Path $WxExe)) {
     Write-Host '[1/3] 微信客户端已在运行，跳过启动'
   } else {
     Write-Host '[1/3] 启动微信客户端（RecvType=1，回调）...'
-    Start-Process -FilePath $WxExe `
-      -ArgumentList "StartPort=$HookPort", 'RecvType=1', "CallBackURL=http://127.0.0.1:$CbPort" `
-      -WorkingDirectory (Split-Path -Parent $WxExe)
+    $patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
+    if (Test-Path $patchedLauncher) {
+      & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe $WxExe | Out-Null
+      Write-Host '      已通过版本补丁启动器启动微信'
+    } else {
+      Start-Process -FilePath $WxExe `
+        -ArgumentList "StartPort=$HookPort", 'RecvType=1', "CallBackURL=http://127.0.0.1:$CbPort" `
+        -WorkingDirectory (Split-Path -Parent $WxExe)
+    }
     Write-Host '      等 hook 就绪（约 10 秒）...'
     Start-Sleep -Seconds 10
   }
