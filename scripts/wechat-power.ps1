@@ -18,7 +18,7 @@ param(
   [ValidateSet('status', 'kill', 'start')]
   [string]$Action,
 
-  [string]$ClientDir = 'D:\wxhook\wx4110',
+  [string]$ClientDir = '',
   [int]$ApiPort = 30001,
   [int]$CbPort = 18998,
   [int]$WaitSec = 60
@@ -26,6 +26,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+. (Join-Path $PSScriptRoot 'wechat-paths.ps1')
+if (-not $ClientDir) { $ClientDir = Resolve-WechatClientDir '' }
+if (-not $ClientDir) { $ClientDir = 'D:\wxhook\wx4110' }
 # 桥用 execFile 抓 stdout，Node 按 UTF-8 解析 → 这里必须把输出编码也设成 UTF-8，
 # 否则中文会变成乱码（实测："微信已经在运行" → "΢���Ѿ������У�"）
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }

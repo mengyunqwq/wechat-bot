@@ -18,7 +18,7 @@
 #     6) 起桥
 #     7) 打印验收结果（收消息计数 / 轮询失败 / 语音开关）
 param(
-  [string]$WeChatDir = "D:\wxhook\wx4110",
+  [string]$WeChatDir = "",
   [string]$ApiPort = 30001,
   [string]$CbPort = 18998,
   [string]$BridgeDir = "",
@@ -28,6 +28,9 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+. (Join-Path $PSScriptRoot 'wechat-paths.ps1')
+if (-not $WeChatDir) { $WeChatDir = Resolve-WechatClientDir '' }
+if (-not $WeChatDir) { $WeChatDir = "D:\wxhook\wx4110" }
 function Say($m) { Write-Host "  $m" }
 function Fail($m) { Write-Host "  ✗ $m" -ForegroundColor Red; exit 1 }
 function Ok($m) { Write-Host "  ✓ $m" -ForegroundColor Green }

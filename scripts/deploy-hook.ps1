@@ -24,9 +24,9 @@
 
 param(
   [Parameter(Mandatory = $false)][string]$Dll = '',   # 可选：不给就用客户端目录里现有的 version.dll（只做安全重启）
-  [string]$ClientDir = 'D:\wxhook\wx4110',
+  [string]$ClientDir = '',
   [string]$DbRoot    = '',
-  [string]$BridgeDir = 'D:\微信deepseek\wx-bridge',
+  [string]$BridgeDir = '',
   [int]$ApiPort = 30001,
   [int]$CbPort  = 18998,
   [int]$WalTimeoutSec = 90,
@@ -34,6 +34,15 @@ param(
   [switch]$NoLogin,
   [switch]$KeepBridgeStopped
 )
+
+# ── 路径自动探测（2026-12-15）──────────────────────────────────────
+. (Join-Path $PSScriptRoot 'wechat-paths.ps1')
+if (-not $ClientDir) { $ClientDir = Resolve-WechatClientDir '' }
+if (-not $ClientDir) { $ClientDir = 'D:\wxhook\wx4110' }
+if (-not $BridgeDir) { $BridgeDir = Resolve-BridgeDir '' }
+if (-not $BridgeDir) { $BridgeDir = Join-Path (Get-BotHome) 'wx-bridge' }
+$DataDir = Resolve-DataDir ''
+$WechatExe = Join-Path $ClientDir 'Weixin.exe'
 
 
 # ── DbRoot 自动探测（2026-11-17）──────────────────────────────────────
@@ -105,14 +114,14 @@ function Start-Bridge([int]$MaxTry = 3, [int]$WaitSec = 22) {
   #    ★ 为什么不用 WMI 直启 node：WMI 创建的进程自带控制台窗口，
   #      每次重启桥就弹一个 cmd（用户反馈"cmd 面板开太多"）。
   #    ★ 为什么不用 WScript.Shell.Run 直接跑命令行：中文路径会失败（实测 3 次都没起）。
-  $vbs = 'D:\微信deepseek\data\logs\start-bridge.vbs'
-  $logFile = 'D:\微信deepseek\data\logs\bridge-console.log'
+  $vbs = Join-Path $LogDir 'start-bridge.vbs'
+  $logFile = Join-Path $LogDir 'bridge-console.log'
   try {
     $lines = @(
       'On Error Resume Next',
       'Set sh = CreateObject("WScript.Shell")',
       ('sh.CurrentDirectory = "' + $BridgeDir + '"'),
-('sh.Run """' + $node + '"" server.mjs --transport=wechat-hook --api-port=30001 --cb-port=18998 --data-dir=D:/微信deepseek/data --wechat=D:/wxhook/wx4110/Weixin.exe", 0, False')
+('sh.Run """' + $node + '"" server.mjs --transport=wechat-hook --api-port=30001 --cb-port=18998 --data-dir=' + ($DataDir -replace '\\','/' ) + ' --wechat=' + ($WechatExe -replace '\\','/' ) + '", 0, False')
     )
     # VBS 用 ANSI(GBK) 存，避免中文路径在某些环境被当成 UTF-8 读成乱码
     [System.IO.File]::WriteAllLines($vbs, $lines, [System.Text.Encoding]::Default)
@@ -133,7 +142,7 @@ function Start-Bridge([int]$MaxTry = 3, [int]$WaitSec = 22) {
     if ($rc -ne 0) {
       Write-Host ('  [桥] VBS 启动失败 rc=' + $rc + ' → 退回 WMI 直启（会有一个控制台窗口）')
       $cmd = '"' + $node + '" server.mjs --transport=wechat-hook --api-port=30001 ' +
-             '--cb-port=18998 --data-dir=D:/微信deepseek/data --wechat=D:/wxhook/wx4110/Weixin.exe'
+             '--cb-port=18998 --data-dir=' + ($DataDir -replace '\\','/') + ' --wechat=' + ($WechatExe -replace '\\','/')
       $null = ([wmiclass]'Win32_Process').Create($cmd, $BridgeDir, $null)
     }
     Start-Sleep -Seconds $WaitSec
@@ -148,7 +157,7 @@ function Start-Bridge([int]$MaxTry = 3, [int]$WaitSec = 22) {
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
-$LogDir = 'D:\微信deepseek\data\logs'
+$LogDir = Resolve-LogDir
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 $LogFile = Join-Path $LogDir 'deploy-hook.log'
 
@@ -272,7 +281,7 @@ if (Test-Path $patchedLauncher) {
 Start-Sleep -Seconds 15
 
 if (-not $NoLogin) {
-  $loginScript = 'D:\微信deepseek\scripts\wechat-login-v3.ps1'
+  $loginScript = Join-Path $PSScriptRoot 'wechat-login-v3.ps1'
   if (Test-Path $loginScript) {
     $r = & powershell -NoProfile -ExecutionPolicy Bypass -File $loginScript -MaxTry 4 -WaitSec 40 2>&1
     Log ('登录结果: ' + (($r | Select-Object -Last 1) -as [string]))
@@ -291,14 +300,8 @@ if (-not $KeepBridgeStopped) {
   #    改用 WMI Win32_Process.Create：完全脱离父进程与管道，立即返回。
   $wechatExe = Join-Path $ClientDir 'Weixin.exe'
   $bridgeRes = Start-Bridge -MaxTry 3 -WaitSec 22
-  if (-not $bridgeRes.ok) { Write-Host ('  ⚠️ 桥启动失败：' + $bridgeRes.why) }
-         ' --cb-port=' + $CbPort + ' --data-dir=D:/微信deepseek/data --wechat=' + $wechatExe
-  try {
-    $r = ([wmiclass]'Win32_Process').Create($cmd, 'D:\微信deepseek\wx-bridge', $null)
-    Log ('桥已重启（WMI 脱离启动，pid=' + $r.ProcessId + '）')
-  } catch {
-    Log ('⚠️ 桥启动失败: ' + $_.Exception.Message)
-  }
+  if ($bridgeRes.ok) { Log ('桥已重启（pid=' + $bridgeRes.pid + '）') }
+  else { Log ('⚠️ 桥启动失败：' + $bridgeRes.why) }
 }
 
 @{ ok = ($final -ge 3); procs = $final; walSafe = $safe; md5 = $newMd5.Substring(0, 8) } |

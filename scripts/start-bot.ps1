@@ -18,6 +18,10 @@ $RepoRoot  = Split-Path -Parent $PSScriptRoot                 # scripts/ 的上�
 $BridgeDir = Join-Path $RepoRoot 'wx-bridge'
 $DataDir   = if ($env:WECHAT_BOT_DATA)  { $env:WECHAT_BOT_DATA }  else { Join-Path $BridgeDir 'data' }
 $WxExe     = $env:WECHAT_EXE
+if (-not $WxExe) {
+  . (Join-Path $PSScriptRoot 'wechat-paths.ps1')
+  $WxExe = Resolve-WechatExe ''
+}
 $BotPort   = if ($env:WECHAT_BOT_PORT)  { $env:WECHAT_BOT_PORT }  else { 17300 }
 $HookPort  = if ($env:WECHAT_HOOK_PORT) { $env:WECHAT_HOOK_PORT } else { 30001 }
 $CbPort    = if ($env:WECHAT_CB_PORT)   { $env:WECHAT_CB_PORT }   else { 18998 }

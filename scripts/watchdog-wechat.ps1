@@ -16,6 +16,7 @@
 
 param([int]$LoopSec = 600)
 
+. (Join-Path $PSScriptRoot 'wechat-paths.ps1')
 
 # ── DbRoot 自动探测（2026-11-17）──────────────────────────────────────
 #   原来这里写死了 'D:\Users\...\xwechat_files\wxid_xxx_7886\db_storage'，
@@ -43,11 +44,13 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 # 常驻模式：默认每 10 分钟循环执行一次主体（主体在文件末尾的 do { } while）
 $asService = ($LoopSec -gt 0)
 
-$LogDir  = 'D:\微信deepseek\data\logs'
+$LogDir  = Resolve-LogDir
 $LogFile = Join-Path $LogDir 'watchdog.log'
 $DbRoot  = Resolve-DbRoot ''
 $WalPath = Join-Path $DbRoot 'message\message_0.db-wal'
-$BridgeDir = 'D:\微信deepseek\wx-bridge'
+$BridgeDir = Resolve-BridgeDir ''
+$DataDir = Resolve-DataDir ''
+$WechatExe = Resolve-WechatExe ''
 $StateFile = Join-Path $LogDir 'watchdog-state.json'
 
 # ══════════════════════════════════════════════════════════════════════
@@ -93,14 +96,14 @@ function Start-Bridge([int]$MaxTry = 3, [int]$WaitSec = 22) {
   #    ★ 为什么不用 WMI 直启 node：WMI 创建的进程自带控制台窗口，
   #      每次重启桥就弹一个 cmd（用户反馈"cmd 面板开太多"）。
   #    ★ 为什么不用 WScript.Shell.Run 直接跑命令行：中文路径会失败（实测 3 次都没起）。
-  $vbs = 'D:\微信deepseek\data\logs\start-bridge.vbs'
-  $logFile = 'D:\微信deepseek\data\logs\bridge-console.log'
+  $vbs = Join-Path $LogDir 'start-bridge.vbs'
+  $logFile = Join-Path $LogDir 'bridge-console.log'
   try {
     $lines = @(
       'On Error Resume Next',
       'Set sh = CreateObject("WScript.Shell")',
       ('sh.CurrentDirectory = "' + $BridgeDir + '"'),
-('sh.Run """' + $node + '"" server.mjs --transport=wechat-hook --api-port=30001 --cb-port=18998 --data-dir=D:/微信deepseek/data --wechat=D:/wxhook/wx4110/Weixin.exe", 0, False')
+('sh.Run """' + $node + '"" server.mjs --transport=wechat-hook --api-port=30001 --cb-port=18998 --data-dir=' + ($DataDir -replace '\\','/') + ' --wechat=' + ($WechatExe -replace '\\','/') + '", 0, False')
     )
     # VBS 用 ANSI(GBK) 存，避免中文路径在某些环境被当成 UTF-8 读成乱码
     [System.IO.File]::WriteAllLines($vbs, $lines, [System.Text.Encoding]::Default)
@@ -121,7 +124,7 @@ function Start-Bridge([int]$MaxTry = 3, [int]$WaitSec = 22) {
     if ($rc -ne 0) {
       Write-Host ('  [桥] VBS 启动失败 rc=' + $rc + ' → 退回 WMI 直启（会有一个控制台窗口）')
       $cmd = '"' + $node + '" server.mjs --transport=wechat-hook --api-port=30001 ' +
-             '--cb-port=18998 --data-dir=D:/微信deepseek/data --wechat=D:/wxhook/wx4110/Weixin.exe'
+             '--cb-port=18998 --data-dir=' + ($DataDir -replace '\\','/') + ' --wechat=' + ($WechatExe -replace '\\','/')
       $null = ([wmiclass]'Win32_Process').Create($cmd, $BridgeDir, $null)
     }
     Start-Sleep -Seconds $WaitSec
@@ -180,8 +183,9 @@ try {
   try { $lastClean = [int64]$state.lastDiskClean } catch { $lastClean = 0 }
   $nowMsD = [int64]((Get-Date).ToUniversalTime() - (Get-Date '1970-01-01')).TotalMilliseconds
   if (($nowMsD - $lastClean) -gt 24 * 3600 * 1000) {
-    $py = 'D:\Python311\python.exe'
-    $sc = 'D:\微信deepseek\data\disk-clean.py'
+    $py = Resolve-PythonExe ''
+    $sc = Join-Path (Resolve-DataDir '') 'disk-clean.py'
+    if (-not (Test-Path $sc)) { $sc = Join-Path $PSScriptRoot 'disk-clean.py' }
     if ((Test-Path $py) -and (Test-Path $sc)) {
       # 先切 UTF-8，否则 python 的中文输出按 GBK 解会变乱码
       $prevEnc = [Console]::OutputEncoding
@@ -210,12 +214,12 @@ if ($procs.Count -lt 3) {
     Log ('微信进程不足（' + $procs.Count + '）→ 启动客户端')
     $patchedLauncher = Join-Path $PSScriptRoot 'start-weixin-patched.ps1'
     if (Test-Path $patchedLauncher) {
-      $lr = & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher -Exe 'D:\wxhook\wx4110\Weixin.exe' 2>&1
+      $lr = & powershell -NoProfile -ExecutionPolicy Bypass -File $patchedLauncher 2>&1
       $lr | ForEach-Object { Log ('  启动器: ' + $_) }
     } else {
       $r = ([wmiclass]'Win32_Process').Create(
-        'D:\wxhook\wx4110\Weixin.exe StartPort=30001 RecvType=1 CallBackURL=http://127.0.0.1:18998',
-        'D:\wxhook\wx4110', $null)
+        ($WechatExe + ' StartPort=30001 RecvType=1 CallBackURL=http://127.0.0.1:18998'),
+        (Split-Path -Parent $WechatExe), $null)
     }
     Start-Sleep -Seconds 20
     # 回车登录（登录页两个实例只认回车，坐标点击对这版无效——2026-11-14 实测）
@@ -245,9 +249,9 @@ if ($procs.Count -lt 3) {
       try {
         # 必须显式给 -Dll（deploy-hook 里是 Mandatory；不给会报
         # "无法将参数绑定到参数 Dll，因为该参数为空字符串" —— 11-24 实测）
-        $dllPath = 'E:\wxhook-src\WeChat-Hookd\Releaseersion.dll'
+        $dllPath = 'E:\wxhook-src\WeChat-Hook\x64\Release\version.dll'
         if (-not (Test-Path $dllPath)) {
-          $dllPath = 'D:\wxhook\wx4110ersion.dll'   # 退回客户端目录里现有的 DLL
+          $dllPath = Join-Path (Resolve-WechatClientDir '') 'version.dll'   # 退回客户端目录里现有的 DLL
         }
         & (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\deploy-hook.ps1') -Dll $dllPath 2>&1 |
           ForEach-Object { Log ('  deploy: ' + $_) }
@@ -403,8 +407,7 @@ if ($msgsNow -ge 0 -and $msgsNow -ne $lastMsgs) {
         if (($nowMs3 - $lastRestart) -gt 6 * 3600 * 1000) {
           Log '→ 重启客户端（deploy-hook，限频 6 小时）'
           try {
-            & (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\deploy-hook.ps1') `
-              -Dll 'E:\wxhook-src\WeChat-Hook\x64\Release\version.dll' 2>&1 |
+            & (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\deploy-hook.ps1') 2>&1 |
               ForEach-Object { Log ('  deploy: ' + $_) }
             $state2 | Add-Member -NotePropertyName lastClientRestart -NotePropertyValue $nowMs3 -Force
             $state2 | Add-Member -NotePropertyName lastMsgsAt -NotePropertyValue $nowMs3 -Force
@@ -468,8 +471,7 @@ if ($frozenRestart) {
   if (($now4 - $lastR) -gt 6 * 3600 * 1000) {
     Log '→ 重启客户端恢复写入（deploy-hook，限频 6 小时）'
     try {
-      & (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\deploy-hook.ps1') `
-        -Dll 'E:\wxhook-src\WeChat-Hook\x64\Release\version.dll' 2>&1 |
+      & (Join-Path (Split-Path $PSScriptRoot -Parent) 'scripts\deploy-hook.ps1') 2>&1 |
         ForEach-Object { Log ('  deploy: ' + $_) }
       $st3 | Add-Member -NotePropertyName lastClientRestart -NotePropertyValue $now4 -Force
       Write-State $st3

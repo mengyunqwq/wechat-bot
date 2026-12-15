@@ -2,6 +2,7 @@
 
 > 面向「从零把这套机器人跑起来」的人。所有命令都在 **Windows PowerShell** 里执行。
 > 文中 `D:\微信deepseek` 是**参考路径**，你可以换成任何位置，但要注意有个**中文路径相关的坑**（见 §7）。
+> 各脚本的路径（微信客户端 / Python / 桥 / 数据目录）**自动探测**，也可以用环境变量覆盖，见 §5.4。
 
 ---
 
@@ -52,6 +53,9 @@
 | 版本 | **4.1.10.27**（hook 的偏移量是按这个版本定的，别的版本会崩） |
 | 账号 | **必须用小号**，不绑支付、不加重要好友 |
 
+> ⚠️ **2026-12 起官方已强制要求升级**：直接登录 4.1.10.27 会弹「当前微信版本过低，请升级至最新版本」。
+> 仓库已内置**版本补丁启动器**（见 §5.0）绕过；遇到这个提示不要点「升级」，用 `start-weixin-patched.ps1` 启动即可。
+
 > ⚠️ 封号风险真实存在：hook 属非官方协议。**绝不要在日常微信上跑**。
 
 ---
@@ -75,7 +79,7 @@ D:\Python311\python.exe -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simp
 **不要动你日常那个微信。** 复制一份独立副本：
 
 ```powershell
-# 找到已安装的微信（4.1.10.27）
+# 找到已安装的微信（4.1.10.27 —— 官方现在只提供最新版，旧版安装包需要自己找）
 # 复制整个目录到独立位置
 robocopy "D:\Program Files\Tencent\Weixin" "D:\wxhook\wx4110" /E
 
@@ -114,6 +118,9 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy-hook.ps1 `
   -Dll "E:\wxhook-src\WeChat-Hook\x64\Release\version.dll"
 ```
 
+> `-Dll` 可省：不给就用客户端目录里现有的 `version.dll`（只做安全重启）。
+> 部署脚本重启客户端时也走版本补丁启动器（§5.0）。
+
 脚本会依次做：停桥 → 清队列 → **等 WAL 稳定（连续 3 次采样不变）** → 结束微信 → 备份旧 DLL → 替换 → 启动客户端（带端口参数）→ 登录 → 重启桥。
 
 > **绝不要手动 `taskkill` 微信**。库正在写的时候强杀会损坏数据库（我们踩过，连续导致 6 次崩溃）。
@@ -122,7 +129,31 @@ powershell -ExecutionPolicy Bypass -File scripts\deploy-hook.ps1 `
 
 ## 5. 启动客户端 + 桥
 
+### 5.0 用补丁启动器启动（4.1.10.27 必看）
+
+微信 4.1.10.27 登录时会弹「当前微信版本过低，请升级至最新版本」——服务端按客户端上报的版本号拒绝。
+改版本**字符串**没有用：微信上报的是 `Weixin.dll` .text 段里的 **8 处版本号立即数**（4.1.10.27 = `0xF2541A1B`）。
+
+`scripts/start-weixin-patched.ps1` 的做法：
+1. 用 `weixin_launcher_bot.py` 拉起 `Weixin.exe`（自动带 hook 参数 StartPort/RecvType/CallBackURL）
+2. 等 `Weixin.dll` 加载后**立刻**把这 8 处立即数改成新版本号（默认 4.2.1.53 = `0xF2542135`）
+3. 启动器退出，补丁常驻微信进程（只改内存，不动磁盘文件）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-weixin-patched.ps1
+# 只看会用什么参数（不启动）：
+powershell -ExecutionPolicy Bypass -File scripts\start-weixin-patched.ps1 -DryRun
+```
+
+> 补丁只在内存里 → **每次重启微信都要走这个启动器**。`deploy-hook` / `watchdog-wechat` /
+> `wechat-power` / `safe-restart-client` / `start-bot` 已全部改为调用它（找不到启动器时才退回原来的直接启动）。
+> 换微信版本时：`--source` 自动从 `Weixin.dll` 的 FileVersion 计算；目标版本用 `-Target` 或
+> 环境变量 `WECHAT_SPOOF_TARGET` 覆盖。版本号编码：`0xF25<<20 | major<<16 | minor<<12 | patch<<8 | build`
+> （例：4.2.1.53 → `0xF2542135`）。
+
 ### 5.1 客户端参数（必须带，否则收不到消息）
+
+正常用 §5.0 的启动器即可（参数会自动带上）。下面是手工启动（仅调试用；**4.1.10.27 直接这样起会被版本检查拦**）：
 
 ```powershell
 Start-Process 'D:\wxhook\wx4110\Weixin.exe' -ArgumentList `
@@ -158,6 +189,26 @@ consecFail : 0
 ```
 
 `polls` 要持续增长；`msgs` 在有人说话时才涨。
+
+### 5.4 路径自动探测 / 环境变量
+
+`scripts/wechat-paths.ps1` 统一解析路径（被各脚本 dot-source）。顺序：**显式参数 → 环境变量 → 常见位置 → 脚本相对位置 → 兜底**。
+
+| 想指定的项 | 环境变量 | 自动探测顺序 |
+|---|---|---|
+| 微信客户端 exe | `WECHAT_EXE` | 参数 → 环境变量 → `WECHAT_CLIENT_DIR` → `D:\wxhook\wx4110` / `C:\wxhook\wx4110` / `%USERPROFILE%\wxhook\wx4110` → 扫 `D:\wxhook`、`C:\wxhook`、`%USERPROFILE%\wxhook` 的子目录 |
+| 64 位 Python | `PYTHON_EXE` | 参数 → 环境变量 → `D:\Python311` / `C:\Python311` / `C:\Python312` / `D:\Python312` → PATH 里的 python（校验 64 位且 ≥ 3.10） |
+| 桥目录 | `WECHAT_BRIDGE_DIR` | 参数 → 环境变量 → `<仓库>\wx-bridge` |
+| 数据目录 | `WECHAT_BOT_DATA` | 参数 → 环境变量 → `<仓库>\data` |
+| 仓库根 | `WECHAT_BOT_HOME` | 环境变量 → `scripts` 的上一级（含 `wx-bridge` 或 `data` 时）→ `D:\微信deepseek` |
+| 微信数据库根 | `WECHAT_DB_ROOT` | 参数 → 环境变量 → `%USERPROFILE%\xwechat_files\*\db_storage` 等通配 |
+| 伪装目标版本 | `WECHAT_SPOOF_TARGET` | 参数 `-Target` → 环境变量 → `0xF2542135`（4.2.1.53） |
+
+微信装到别处时：
+
+```powershell
+setx WECHAT_EXE "E:\my-wechat\Weixin.exe"
+```
 
 ---
 
@@ -336,7 +387,10 @@ D:\微信deepseek\data\logs\watchdog-state.json      状态（msgs/告警/重启
 
 | 脚本 | 作用 |
 |---|---|
-| `scripts/start-bot.ps1` | 按正确参数拉起微信 + 桥 |
+| `scripts/start-bot.ps1` | 按正确参数拉起微信 + 桥（客户端走补丁启动器） |
+| `scripts/start-weixin-patched.ps1` | 带版本补丁启动微信（路径自动探测；`-DryRun` 只打印解析结果） |
+| `scripts/wechat-paths.ps1` | 路径自动探测（被各脚本 dot-source） |
+| `scripts/weixin_launcher_bot.py` | 版本补丁启动器本体（内存改 8 处版本号立即数） |
 | `scripts/deploy-hook.ps1 -Dll <path>` | 换 DLL / 干净重启客户端（等 WAL 静止） |
 | `scripts/watchdog-wechat.ps1 -LoopSec 0` | 手动跑一次自愈检查 |
 | `scripts/check-panel-ops.mjs` | 校验面板用到的操作都在白名单 |
@@ -366,12 +420,19 @@ D:\微信deepseek\data\logs\watchdog-state.json      状态（msgs/告警/重启
     判定：`message_0.db` mtime > 120 分钟 **且** `contact.db` mtime < 15 分钟 → 客户端消息写入冻结。
     看门狗已内置该检测，命中就 `deploy-hook` 重启客户端（限频 6 小时）。
     **别只看 `polls`**：它只证明桥在自转，不证明在读新数据；要看 `msgs` 有没有涨。
+11. **旧版微信被强制升级（2026-12 起）**：4.1.10.27 登录弹「当前微信版本过低」。
+    校验看的是 `Weixin.dll` .text 里 8 处版本号**立即数**（0xF2541A1B），改 "4.1.10.27" 字符串没用；
+    而且补丁必须**在启动瞬间**打（DLL 加载后、初始化前），启动 10 秒后再 attach 已经晚了。
+    统一用 `start-weixin-patched.ps1`。
+12. **GitHub CLI 的 PATH 项可能带引号**：写成 `C:\Program Files\GitHub CLI"` 时 `gh` 找不到 → push 失败。
+    `scripts/push-via-api.mjs` 现在会自己找 gh（`GH_BIN` → PATH → 常见安装位置）。
 
 ---
 
 ## 12. 排错
 
 - 她不回复：先看桥 `pollStatus`（`polls`/`msgs`/`consecFail`），再看插件日志有没有 `决定回`。
+- 微信弹「当前微信版本过低，请升级至最新版本」：用 `scripts/start-weixin-patched.ps1` 启动（见 §5.0），不要点升级。
 - 收不到消息：查 `message_0.db` 的真实路径和 mtime（可能在 `message\` 子目录），见 §11.4。
 - 唱歌失败：看 `E:\rvc\sing-jobs\<时间戳>\sing.log`，里面有每一步的退出码和错误尾部。
 - 语音发不出：确认 SILK 文件路径**全是 ASCII 字符**（hook 用 ANSI 读文件，中文路径会"找不到"）。

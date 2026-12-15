@@ -195,7 +195,9 @@ node server.mjs --self-test
 | `scripts/check-panel-ops.mjs` | 校验"面板用到的操作是否都在白名单"（加 `-v` 列未用项） |
 | `scripts/wechat-power.ps1` | 客户端开关机（UIA 点「进入微信」） |
 | `scripts/watchdog-wechat.ps1` | 自愈：桥存活/轮询卡住/句柄过期/修复弹窗（每 5 分钟由插件调） |
-| `scripts/deploy-hook.ps1 -Dll <path>` | 换 DLL、干净重启客户端（等 WAL 静止） |
+| `scripts/deploy-hook.ps1 -Dll <path>` | 换 DLL、干净重启客户端（等 WAL 静止；-Dll 可省） |
+| `scripts/start-weixin-patched.ps1` | 带版本补丁启动微信（4.1.10.27 被强制升级时用；路径自动探测，`-DryRun` 看解析结果） |
+| `scripts/wechat-paths.ps1` | 路径自动探测（微信/Python/桥/数据目录，环境变量可覆盖，见 DEPLOY §5.4） |
 | `scripts/sing/sing.py` | 唱歌流水线（能命令行单跑，见 DEPLOY §8） |
 | `scripts/sing/rvc-train.py` | RVC 训练流水线（切分→f0→特征→训练→索引） |
 | `scripts/sing/bili-download.py` | B 站音频下载（自选最快 CDN，比 yt-dlp 快 40 倍） |
