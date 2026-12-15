@@ -16,9 +16,25 @@
  *   node scripts/push-via-api.mjs --tag        # 顺便把 v<version> tag 指到新 commit
  */
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// ★ 2026-12-15：机器级 PATH 里 GitHub CLI 那项多了一个引号（C:\Program Files\GitHub CLI"），
+//   导致 `gh` 找不到、push 直接 ENOENT。这里自己找 gh：env GH_BIN → PATH → 常见安装位置。
+function findGh() {
+  const cands = [
+    process.env.GH_BIN,
+    'gh',
+    'C:\\Program Files\\GitHub CLI\\gh.exe',
+    join(process.env.LOCALAPPDATA || '', 'Programs', 'GitHub CLI', 'gh.exe'),
+  ].filter(Boolean)
+  for (const c of cands) {
+    try { execFileSync(c, ['--version'], { stdio: 'ignore' }); return c } catch { /* 下一个 */ }
+  }
+  return 'gh'
+}
+const GH = findGh()
 
 const REPO = process.env.GH_REPO || 'mengyunqwq/wechat-bot'
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -27,7 +43,7 @@ const wantTag = process.argv.includes('--tag')
 function gh(method, path, body) {
   const args = ['api', '--method', method, path]
   if (body) args.push('--input', '-')
-  const out = execFileSync('gh', args, {
+  const out = execFileSync(GH, args, {
     cwd: ROOT,
     encoding: 'utf8',
     input: body ? JSON.stringify(body) : undefined,
